@@ -22,8 +22,29 @@ const state = {
   versions: [],
   backlinks: [],
   selectedVersionId: null,
-  collapsed: new Set(JSON.parse(localStorage.getItem('wiki.collapsed') || '[]')),
+  // v2: por defecto nada expandido → árbol colapsado; el usuario abre nodos al navegar.
+  expanded: new Set(JSON.parse(localStorage.getItem('wiki.expanded.v2') || '[]')),
 };
+
+function persistExpanded() {
+  localStorage.setItem('wiki.expanded.v2', JSON.stringify([...state.expanded]));
+}
+
+/** Expande ancestros para que la página actual sea visible en el árbol. */
+function expandirAncestros(pageId) {
+  const byId = new Map(state.pages.map((p) => [p.id, p]));
+  let cur = byId.get(pageId);
+  let cambio = false;
+  while (cur?.parent_id) {
+    if (!state.expanded.has(cur.parent_id)) {
+      state.expanded.add(cur.parent_id);
+      cambio = true;
+    }
+    cur = byId.get(cur.parent_id);
+  }
+  if (cambio) persistExpanded();
+  return cambio;
+}
 
 let draftTimer = null;
 let titleById = new Map();
@@ -239,10 +260,10 @@ function etiquetaMime(mime) {
 
 function renderTreeNode(page, depth = 0) {
   const kids = childrenOf(page.id);
-  const collapsed = state.collapsed.has(page.id);
+  const open = state.expanded.has(page.id);
   const active = state.current?.id === page.id;
   const twisty = kids.length
-    ? `<span class="twisty" data-toggle="${page.id}">${collapsed ? '▶' : '▼'}</span>`
+    ? `<span class="twisty" data-toggle="${page.id}" aria-expanded="${open ? 'true' : 'false'}">${open ? '▼' : '▶'}</span>`
     : `<span class="twisty"></span>`;
   const kind = page.kind === 'file' ? 'file' : 'page';
   const dl =
@@ -259,7 +280,7 @@ function renderTreeNode(page, depth = 0) {
       ${page.has_draft ? '<span class="draft-dot" title="Borrador"></span>' : ''}
       ${dl}
     </div>`;
-  if (kids.length && !collapsed) {
+  if (kids.length && open) {
     html += `<div class="tree-children">${kids.map((k) => renderTreeNode(k, depth + 1)).join('')}</div>`;
   }
   return html;
@@ -367,6 +388,7 @@ function aplicarPaginaAlEditor(page) {
     setMode(vacia ? 'edit' : 'preview');
   }
 
+  expandirAncestros(page.id);
   renderTree();
   history.replaceState(null, '', `/wiki#${idSeguro(page.id)}`);
 }
@@ -1933,9 +1955,9 @@ function wireEvents() {
     const toggle = e.target.closest('[data-toggle]');
     if (toggle) {
       const id = toggle.dataset.toggle;
-      if (state.collapsed.has(id)) state.collapsed.delete(id);
-      else state.collapsed.add(id);
-      localStorage.setItem('wiki.collapsed', JSON.stringify([...state.collapsed]));
+      if (state.expanded.has(id)) state.expanded.delete(id);
+      else state.expanded.add(id);
+      persistExpanded();
       renderTree();
       return;
     }
@@ -2107,7 +2129,8 @@ function wireEvents() {
         parent_id: destino.id,
         position: positionBetween(hijos.at(-1)?.position || null, null),
       };
-      state.collapsed.delete(destino.id);
+      state.expanded.add(destino.id);
+      persistExpanded();
     } else {
       const hermanos = childrenOf(destino.parent_id).filter((p) => p.id !== dragId);
       const i = hermanos.findIndex((p) => p.id === destino.id);

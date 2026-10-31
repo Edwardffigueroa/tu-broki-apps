@@ -237,9 +237,10 @@ export async function crearPagina({
   author = 'TuBroki',
   source = 'web',
   message = null,
+  position: positionFija = null,
 }) {
   return begin(async (tx) => {
-    const position = await siguientePosicion(parentId, tx);
+    const position = positionFija || (await siguientePosicion(parentId, tx));
     const hash = createHash('sha256').update(content || '').digest('hex');
 
     const [page] = await q(tx)`
@@ -293,9 +294,10 @@ export async function crearPaginaArchivo({
   note = '',
   author = 'TuBroki',
   originalName = null,
+  position: positionFija = null,
 }) {
   return begin(async (tx) => {
-    const position = await siguientePosicion(parentId, tx);
+    const position = positionFija || (await siguientePosicion(parentId, tx));
     const content = note || '';
     const hash = createHash('sha256').update(content).digest('hex');
     const searchText = `${title} ${originalName || ''} ${content}`.trim();
@@ -772,37 +774,43 @@ export async function buscar(texto, { limit = 50 } = {}) {
 
 export async function upsertAsset({ buffer, mimeType, originalName }) {
   const sha256 = createHash('sha256').update(buffer).digest('hex');
-  const [existente] = await q(getPrisma())`
-    select id, sha256, mime_type, size_bytes, original_name, created_at
-    from wiki.assets where sha256 = ${sha256}
-  `;
-  if (existente) {
-    return {
-      id: existente.id,
-      sha256: existente.sha256,
-      mime_type: existente.mime_type,
-      size_bytes: Number(existente.size_bytes),
-      original_name: existente.original_name,
-      created_at: iso(existente.created_at),
-      deduped: true,
-    };
-  }
-  const [row] = await q(getPrisma())`
-    insert into wiki.assets (sha256, mime_type, size_bytes, original_name, content)
-    values (
-      ${sha256}, ${mimeType}, ${buffer.length}, ${originalName || null}, ${buffer}
-    )
-    returning id, sha256, mime_type, size_bytes, original_name, created_at
-  `;
-  return {
+  const mapRow = (row, deduped) => ({
     id: row.id,
     sha256: row.sha256,
     mime_type: row.mime_type,
     size_bytes: Number(row.size_bytes),
     original_name: row.original_name,
     created_at: iso(row.created_at),
-    deduped: false,
-  };
+    deduped,
+  });
+
+  const [existente] = await q(getPrisma())`
+    select id, sha256, mime_type, size_bytes, original_name, created_at
+    from wiki.assets where sha256 = ${sha256}
+  `;
+  if (existente) return mapRow(existente, true);
+
+  try {
+    const [row] = await q(getPrisma())`
+      insert into wiki.assets (sha256, mime_type, size_bytes, original_name, content)
+      values (
+        ${sha256}, ${mimeType}, ${buffer.length}, ${originalName || null}, ${buffer}
+      )
+      returning id, sha256, mime_type, size_bytes, original_name, created_at
+    `;
+    return mapRow(row, false);
+  } catch (e) {
+    // Carrera paralela: otro worker insertó el mismo sha256.
+    const pg = e.code === '23505' || e.meta?.code === '23505' || String(e.message || '').includes('23505');
+    if (pg) {
+      const [again] = await q(getPrisma())`
+        select id, sha256, mime_type, size_bytes, original_name, created_at
+        from wiki.assets where sha256 = ${sha256}
+      `;
+      if (again) return mapRow(again, true);
+    }
+    throw e;
+  }
 }
 
 export async function obtenerAsset(id, { conContenido = false } = {}) {
